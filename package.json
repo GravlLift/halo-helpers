@@ -5,6 +5,13 @@
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./film-data": "./src/film-data.ts",
+    "./film-types": "./src/film-types.ts",
+    "./src/*": "./src/*.ts",
+    "./*": "./src/*.ts"
+  },
   "dependencies": {
     "cockatiel": "^3.2.1",
     "halo-infinite-api": "^14.3.2",
