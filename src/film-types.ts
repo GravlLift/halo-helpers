@@ -166,7 +166,7 @@ export interface PlayerKilledEvent {
   victimIndex: number;
   killerIndex: number;
   assisterIndex?: number;
-  killerDamagePercent: number;
+  killerDamagePercent?: number;
   assisterDamagePercent?: number;
 }
 

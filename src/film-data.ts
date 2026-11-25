@@ -40,12 +40,12 @@ export interface FilmHeaderData {
 export interface FilmPlayerData {
   id: number;
   kind:
-    | { Human: { xuid: number; gamertag: string | null } }
-    | { Bot: { bot_id: number; name: string } };
-  team: number | null;
+    | { human: { xuid: string; gamertag?: string } }
+    | { bot: { bot_id: number; name: string } };
+  team?: number;
   present_at_start: boolean;
-  joined: number | null;
-  left: number | null;
+  joined?: number;
+  left?: number;
 }
 
 export interface FilmPositionData {
@@ -88,40 +88,38 @@ export interface FilmCoordinatesData {
 
 export interface FilmStatChangeData {
   tick: number;
-  owner: { Player: number } | { Team: number };
+  owner: { player: number } | { team: number };
   slot: number;
   value: number;
-  round?: number;
+  round: number;
 }
 
 export interface FilmScoreboardData {
-  changes: FilmStatChangeData[];
-  clock: { tick: number; limit: number; left: number; state: number }[];
-  engine: JsonValue[];
+  changes?: FilmStatChangeData[];
+  match_clock?: { tick: number; limit: number; left: number; state: number }[];
+  engine?: JsonValue[];
 }
 
 export interface FilmKillData {
   victim: number;
-  killer: number | null;
-  killer_damage_percent: number;
-  assistant: number | null;
-  assistant_damage_percent: number;
+  killer?: number;
+  killer_damage_percent?: number;
+  assistant?: number;
+  assistant_damage_percent?: number;
   suicide: boolean;
-  headshot: boolean | null;
-  scored: boolean | null;
-  cause: JsonValue;
-  weapon: number | null;
-  position: FilmPositionData | null;
+  headshot?: boolean;
+  scored?: boolean;
+  cause?: JsonValue;
+  weapon?: string;
+  position?: FilmPositionData;
 }
 
 export interface FilmGrenadeFlightData {
   player: number;
-  grenade: string | null;
-  path: [number, FilmPositionData][];
+  grenade?: string;
+  path: { tick: number; position: FilmPositionData }[];
   end: number;
   deleted: boolean;
-  explodes?: boolean;
-  lingers?: boolean;
 }
 
 export interface FilmClockData {
@@ -130,7 +128,7 @@ export interface FilmClockData {
   end: number;
   ticksPerFrame: number;
   highlightZero: number | null;
-  hitches: [number, number][];
+  hitches: { at: number; skipped: number }[];
 }
 
 export interface FilmLevelData {
@@ -176,7 +174,7 @@ export interface FilmData {
   clock: FilmClockData;
   players: FilmPlayerData[];
   variant: JsonValue | null;
-  mode: JsonValue;
+  mode: string;
   level: FilmLevelData | null;
   coordinates: FilmCoordinatesData | null;
   lives: FilmLifeData[];
