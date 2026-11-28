@@ -111,10 +111,8 @@ export class HaloCaches {
                       err instanceof GamertagMismatchError
                     ) {
                       try {
-                        const searchResults = await xboxClient.searchUsers(
-                          gamertag,
-                          5,
-                          { signal }
+                        const searchResults = await requestPolicy.execute(() =>
+                          xboxClient.searchUsers(gamertag, 5, { signal })
                         );
                         const searchResult = searchResults.find(
                           (r) =>
