@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "cockatiel": "^3.2.1",
-    "halo-infinite-api": "^14.3.2",
+    "halo-infinite-api": "^15.0.0",
     "luxon": "^3.7.2",
     "rxjs": "^7.8.2"
   },
