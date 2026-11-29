@@ -14,3 +14,6 @@ export * from './skill-rank-helpers';
 export * from './xuids';
 export * from './halo-caches/redis';
 export * from './skill-prop';
+export * from './crawler';
+export type * from './film-data';
+export type * from './film-types';
