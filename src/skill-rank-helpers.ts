@@ -14,7 +14,14 @@ export function computeSkill(
   counterFactuals: SingleDimensionTierCounterfactual,
   higherIsBetter: boolean,
 ) {
-  if (Object.keys(counterFactuals).length === 0) {
+  if (
+    !Number.isFinite(value) ||
+    !['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Onyx'].every((tier) =>
+      Number.isFinite(
+        counterFactuals[tier as keyof SingleDimensionTierCounterfactual],
+      ),
+    )
+  ) {
     return undefined;
   }
 
@@ -85,12 +92,16 @@ export function computeSkill(
     };
   }
 
-  return (
-    ((value - divisionValues.lower) /
-      (divisionValues.upper - divisionValues.lower)) *
+  const denominator = divisionValues.upper - divisionValues.lower;
+  if (!Number.isFinite(denominator) || denominator === 0) {
+    return undefined;
+  }
+
+  const result =
+    ((value - divisionValues.lower) / denominator) *
       (divisionMMRs.upper - divisionMMRs.lower) +
-    divisionMMRs.lower
-  );
+    divisionMMRs.lower;
+  return Number.isFinite(result) ? result : undefined;
 }
 
 export function isValidCounterfactual(
@@ -98,27 +109,33 @@ export function isValidCounterfactual(
   stat: 'Kills' | 'Deaths',
 ): counterFactuals is MatchSkill<0>['Counterfactuals'] {
   if (
-    !counterFactuals ||
-    Object.values(counterFactuals.TierCounterfactuals).some(
-      (v) => v[stat] === 'NaN',
-    )
+    !counterFactuals?.TierCounterfactuals ||
+    !counterFactuals.SelfCounterfactuals
   ) {
     return false;
   }
 
-  if (
-    typeof counterFactuals.SelfCounterfactuals[stat] === 'number' &&
-    counterFactuals.SelfCounterfactuals[stat] < 0
-  ) {
+  const self = counterFactuals.SelfCounterfactuals[stat];
+  if (typeof self !== 'number' || !Number.isFinite(self) || self < 0) {
     return false;
   }
-  return true;
+  const tiers = counterFactuals.TierCounterfactuals;
+  return (
+    ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Onyx'] as const
+  ).every((tier) => {
+    const value = tiers[tier]?.[stat];
+    return typeof value === 'number' && Number.isFinite(value);
+  });
 }
 
 export function isValidStatPerformance(
   statPerformances: MatchSkill<1 | 0>['StatPerformances'],
 ): statPerformances is Exclude<typeof statPerformances, {}> {
-  return 'Kills' in statPerformances && 'Deaths' in statPerformances;
+  return (
+    !!statPerformances &&
+    'Kills' in statPerformances &&
+    'Deaths' in statPerformances
+  );
 }
 
 export function skillRank(
@@ -141,7 +158,8 @@ export function skillRank(
   let value: number;
   if (
     isValidStatPerformance(skill.StatPerformances) &&
-    typeof skill.StatPerformances[stat][expectedOrCount] === 'number'
+    typeof skill.StatPerformances[stat][expectedOrCount] === 'number' &&
+    Number.isFinite(skill.StatPerformances[stat][expectedOrCount])
   ) {
     value = skill.StatPerformances[stat][expectedOrCount] as number;
   } else if (
@@ -170,12 +188,12 @@ export function skillRankCombined(
   const values = [];
 
   const killSkillRank = skillRank(skill, 'Kills', expectedOrCount);
-  if (killSkillRank != null && !Number.isNaN(killSkillRank)) {
+  if (killSkillRank != null && Number.isFinite(killSkillRank)) {
     values.push(killSkillRank);
   }
 
   const deathSkillRank = skillRank(skill, 'Deaths', expectedOrCount);
-  if (deathSkillRank != null && !Number.isNaN(deathSkillRank)) {
+  if (deathSkillRank != null && Number.isFinite(deathSkillRank)) {
     values.push(deathSkillRank);
   }
 
@@ -243,8 +261,10 @@ export function divisionImageSrc(playlistCsr: {
  *   - Post-match skill API response (the `Value` array, or the bare array)
  *   - Game type from post-match match metadata (not present in the skill response)
  *
- * The MMR conversion and party classifier are empirical fits, NOT a leaked
- * Halo implementation. Calibrated on the user's November 2026 matched samples.
+ * These are empirical estimates, not official Halo formulas or confirmed
+ * party information. The Mode MMR model was refitted using the 170-match
+ * November 2026 archive. Match-held-out validation is limited, players may
+ * recur across matches, and performance on future matches is unknown.
  * No pre-match inputs are needed when calling recoverHaloModeMmr().
  */
 
@@ -280,19 +300,26 @@ export type RecoveredPlayer = {
   expectedKills: number;
   expectedDeaths: number;
   esr: number;
+  /** Inferred using a heuristic; not confirmed party membership. */
   partySize: PartySize | null;
-  /** Same key means known same party. Null means pairing cannot be established. */
+  /** Same key means inferred same party. Null means pairing cannot be inferred. */
   partyKey: string | null;
+  /** Speculative empirical estimate, not the official Mode MMR. */
   estimatedModeMmr: number | null;
+  /** Speculative conversion of estimatedModeMmr; not an official skill value. */
   modeMmrSkill: number | null;
+  /** The fallback does not require a party classification and is less reliable. */
+  modeMmrMethod: 'party-aware' | 'counterfactual-fallback' | null;
 };
 
 export type RecoveredTeam = {
   teamId: number;
+  /** Speculative heuristic classification, not confirmed party membership. */
   configuration: PartyConfiguration;
   teamMmr: number;
   averageEsr: number;
   teamMmrMinusAverageEsr: number;
+  /** Whether the heuristic inferred pairings; this is not verified party data. */
   pairingsKnown: boolean;
   method: 'tier-curves' | 'team-mmr-gap' | 'unresolved';
 };
@@ -300,56 +327,49 @@ export type RecoveredTeam = {
 export type RecoveryResult = {
   players: RecoveredPlayer[];
   teams: RecoveredTeam[];
-  /** Modes with only one calibration match are exploratory. */
-  calibration: 'held-out-validated' | 'single-match-fit' | 'unsupported';
   warnings: string[];
 };
 
 // MMR ≈ base + slope * (ESR - 1500)/100 + adjustment[party size]
-// "held-out-validated" modes have >=2 calibration matches.
+// Joint least-squares fit on 920 player records, using inferred party sizes.
+// Party offsets are pooled across modes, relative to size two. The match split
+// was evaluated before refitting all eligible observations; players can recur.
 const ESR_TO_MODE_MMR_CALIBRATIONS: Record<
   GameType,
   {
     base: number;
     slope: number;
-    quality: 'held-out-validated' | 'single-match-fit';
   }
 > = {
   [GameType.RankedSlayer]: {
     // Ranked:Slayer
-    base: 11.53732259,
-    slope: 0.96095167,
-    quality: 'held-out-validated',
+    base: 11.548898012,
+    slope: 0.943538849,
   },
   [GameType.RankedStrongholds]: {
     // 'Ranked:Strongholds'
-    base: 17.70745456,
-    slope: 1.19159985,
-    quality: 'held-out-validated',
+    base: 17.7104311128,
+    slope: 1.1648647924,
   },
   [GameType.RankedKingOfTheHill]: {
     // Ranked:King of the Hill
-    base: 15.26255386,
-    slope: 1.26311538,
-    quality: 'held-out-validated',
+    base: 15.2941915183,
+    slope: 1.2454934835,
   },
   [GameType.RankedCtf3Captures]: {
     // Ranked:CTF 3 Captures
-    base: 17.58872186,
-    slope: 1.23676069,
-    quality: 'held-out-validated',
+    base: 17.623459666,
+    slope: 1.2175711799,
   },
   [GameType.RankedCtf5Captures]: {
     // Ranked:CTF 5 Captures
-    base: 17.63826524,
-    slope: 1.22258162,
-    quality: 'single-match-fit',
+    base: 17.5695209064,
+    slope: 1.2738392896,
   },
   [GameType.RankedOddball]: {
     // Ranked:Oddball
-    base: 15.85831397,
-    slope: 1.35861769,
-    quality: 'single-match-fit',
+    base: 15.8560051209,
+    slope: 1.2853406216,
   },
 };
 
@@ -361,39 +381,55 @@ const MODE_MMR_TO_SKILL_CALIBARTIONS: Record<
   }
 > = {
   [GameType.RankedSlayer]: {
-    multiplier: 103.70052,
-    offset: 322.85511,
+    multiplier: 104.67764085,
+    offset: 308.44951965,
   },
   [GameType.RankedStrongholds]: {
-    multiplier: 80.83507,
-    offset: 83.97092,
+    multiplier: 84.950959,
+    offset: 11.01862859,
   },
   [GameType.RankedKingOfTheHill]: {
-    multiplier: 79.63521,
-    offset: 298.33345,
+    multiplier: 79.46829699,
+    offset: 298.52479706,
   },
   [GameType.RankedCtf3Captures]: {
-    multiplier: 81.2413,
-    offset: 88.52571,
+    multiplier: 81.05466072,
+    offset: 89.01592573,
   },
   [GameType.RankedCtf5Captures]: {
-    multiplier: 79.18595,
-    offset: 124.58249,
+    multiplier: 79.16491775,
+    offset: 124.68992316,
   },
   [GameType.RankedOddball]: {
-    multiplier: 73.74086,
-    offset: 348.05143,
+    multiplier: 76.53852485,
+    offset: 300.43907534,
   },
 };
 
 const PARTY_MMR_ADJUSTMENT: Record<PartySize, number> = {
-  1: -0.197744,
+  1: -0.2040024126,
   2: 0,
-  3: 0.06816,
-  4: 0.086083,
+  3: 0.0649891015,
+  4: 0.1935891409,
 };
 
-type InternalPlayer = RecoveredPlayer & { onyxKills: number; teamMmr: number };
+// Match-held-out fits to pre-match mmr_when_teamed. The features
+// use the Diamond-to-Onyx line even below Diamond; do not confuse these with
+// the piecewise ESR returned by skillRankCombined.
+const FALLBACK_CALIBRATIONS: Record<GameType, [number, number, number]> = {
+  [GameType.RankedKingOfTheHill]: [15.2256463024, -0.365799138, 4.125832868],
+  [GameType.RankedSlayer]: [11.4854874279, -0.2949080953, 3.1007623007],
+  [GameType.RankedCtf3Captures]: [17.5095501137, -1.2792780264, 4.9062880274],
+  [GameType.RankedOddball]: [15.7338785165, -0.1722555458, 4.1197420934],
+  [GameType.RankedCtf5Captures]: [17.6125996011, 0.6188789566, 2.8157948916],
+  [GameType.RankedStrongholds]: [17.6735697773, 0.5821774519, 2.9702910739],
+};
+
+type InternalPlayer = RecoveredPlayer & {
+  onyxKills: number;
+  teamMmr: number;
+  fallbackModeMmr: number | null;
+};
 
 /**
  * `gameType` is available in normal post-match match metadata, not in the
@@ -408,14 +444,6 @@ export function recoverHaloModeMmr(args: {
     : args.skillData.Value;
   const calibration = ESR_TO_MODE_MMR_CALIBRATIONS[args.gameType];
   const warnings: string[] = [];
-  if (!calibration)
-    warnings.push(
-      `Unsupported game type '${args.gameType}': party information may still be recovered, but Mode MMR cannot.`,
-    );
-  else if (calibration.quality === 'single-match-fit')
-    warnings.push(
-      `${args.gameType} has only one calibration match; Mode MMR estimates are experimental.`,
-    );
 
   const internal: InternalPlayer[] = [];
   for (const entry of entries) {
@@ -437,6 +465,38 @@ export function recoverHaloModeMmr(args: {
       const esr = skillRankCombined(r, 'Expected');
       if (esr == null || !Number.isFinite(esr)) {
         throw new Error('non-finite ESR');
+      }
+      let fallbackModeMmr: number | null = null;
+      const fallback = FALLBACK_CALIBRATIONS[args.gameType];
+      if (fallback) {
+        const onyx = c.TierCounterfactuals.Onyx;
+        const diamond = c.TierCounterfactuals.Diamond;
+        const self = c.SelfCounterfactuals;
+        if (
+          typeof onyx.Kills === 'number' &&
+          typeof diamond.Kills === 'number' &&
+          typeof onyx.Deaths === 'number' &&
+          typeof diamond.Deaths === 'number' &&
+          typeof self.Kills === 'number' &&
+          typeof self.Deaths === 'number'
+        ) {
+          const killDenominator = onyx.Kills - diamond.Kills;
+          const deathDenominator = onyx.Deaths - diamond.Deaths;
+          if (killDenominator !== 0 && deathDenominator !== 0) {
+            const k =
+              1500 + (300 * (self.Kills - onyx.Kills)) / killDenominator;
+            const d =
+              1500 + (300 * (self.Deaths - onyx.Deaths)) / deathDenominator;
+            // Match the training filter; never extrapolate outside it silently.
+            if (k > -1000 && k < 4000 && d > -1000 && d < 4000) {
+              const candidate =
+                fallback[0] +
+                (fallback[1] * (k - 1500)) / 300 +
+                (fallback[2] * (d - 1500)) / 300;
+              if (Number.isFinite(candidate)) fallbackModeMmr = candidate;
+            }
+          }
+        }
       }
       internal.push({
         xuid,
@@ -460,6 +520,8 @@ export function recoverHaloModeMmr(args: {
         partyKey: null,
         estimatedModeMmr: null,
         modeMmrSkill: null,
+        modeMmrMethod: null,
+        fallbackModeMmr,
       });
     } catch (error) {
       warnings.push(`Skipping ${entry.Id}: ${String(error)}`);
@@ -471,7 +533,10 @@ export function recoverHaloModeMmr(args: {
 
   for (const teamId of teamIds) {
     const team = internal.filter((p) => p.teamId === teamId);
-    if (team.length !== 4) {
+    if (
+      team.length !== 4 ||
+      entries.filter((entry) => entry.Result?.TeamId === teamId).length !== 4
+    ) {
       warnings.push(
         `Team ${teamId} has ${team.length} usable players; party reconstruction assumes a complete four-player team.`,
       );
@@ -481,8 +546,8 @@ export function recoverHaloModeMmr(args: {
     const teamMmr = team[0].teamMmr;
     const gap = teamMmr - avgEsr;
 
-    // Separate nearly identical Onyx reference curves. In the sample,
-    // same-party-size curves differed <0.002 kills; different groups >0.23.
+    // Heuristic based on differences between Onyx reference curves; the
+    // threshold and interpretation are not independently established.
     const sorted = [...team].sort((a, b) => a.onyxKills - b.onyxKills);
     const clusters: InternalPlayer[][] = [];
     for (const player of sorted) {
@@ -527,12 +592,12 @@ export function recoverHaloModeMmr(args: {
       assign(clusters[1], 2, `team${teamId}:duo`);
     } else if (shape === '4') {
       // Distinguish uniform reference curves via the team bonus in TeamMmr.
-      // Expected gaps in this sample: 4 solos ~0, 2 duos ~17.4,
-      // 4-stack ~26.1. These are heuristics, not documented Halo constants.
+      // Medians of training-match gaps: 23 solo, 12 two-duo and 28 four-stack
+      // teams. Roster party IDs are a proxy, and the distributions can overlap.
       const options = [
-        { size: 1 as const, center: 0, config: 'four-solos' as const },
-        { size: 2 as const, center: 17.4, config: 'two-duos' as const },
-        { size: 4 as const, center: 26.1, config: 'four-stack' as const },
+        { size: 1 as const, center: 0.08, config: 'four-solos' as const },
+        { size: 2 as const, center: 14.0, config: 'two-duos' as const },
+        { size: 4 as const, center: 29.99, config: 'four-stack' as const },
       ];
       const best = options.reduce((a, b) =>
         Math.abs(gap - a.center) <= Math.abs(gap - b.center) ? a : b,
@@ -545,7 +610,7 @@ export function recoverHaloModeMmr(args: {
           for (const player of team)
             assign([player], 1, `team${teamId}:solo:${player.xuid}`);
         } else {
-          // Two duos: size is recoverable, exact pairings are not.
+          // Even if the two-duo guess is correct, exact pairings are not inferred.
           assign(
             team,
             best.size,
@@ -576,20 +641,31 @@ export function recoverHaloModeMmr(args: {
         calibration.base +
         calibration.slope * ((p.esr - 1500) / 100) +
         PARTY_MMR_ADJUSTMENT[p.partySize];
+      p.modeMmrMethod = 'party-aware';
+    } else if (p.fallbackModeMmr !== null) {
+      p.estimatedModeMmr = p.fallbackModeMmr;
+      p.modeMmrMethod = 'counterfactual-fallback';
+      warnings.push(
+        `Player ${p.xuid}: using the lower-confidence Mode MMR fallback because party size was unresolved.`,
+      );
+    }
+  }
+
+  const skillCalibration = MODE_MMR_TO_SKILL_CALIBARTIONS[args.gameType];
+  for (const p of internal) {
+    if (p.estimatedModeMmr !== null && skillCalibration) {
       p.modeMmrSkill =
-        p.estimatedModeMmr *
-          MODE_MMR_TO_SKILL_CALIBARTIONS[args.gameType].multiplier +
-        MODE_MMR_TO_SKILL_CALIBARTIONS[args.gameType].offset;
+        p.estimatedModeMmr * skillCalibration.multiplier +
+        skillCalibration.offset;
     }
   }
 
   const players: RecoveredPlayer[] = internal.map(
-    ({ onyxKills: _k, teamMmr: _tm, ...p }) => p,
+    ({ onyxKills: _k, teamMmr: _tm, fallbackModeMmr: _fallback, ...p }) => p,
   );
   return {
     players,
     teams,
-    calibration: calibration?.quality ?? 'unsupported',
     warnings,
   };
 }
