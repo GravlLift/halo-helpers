@@ -75,6 +75,7 @@ export interface FilmLifeData {
   died: boolean;
   death: number | null;
   samples: FilmSampleData[];
+  camo_ends?: number[];
 }
 
 export interface FilmCoordinatesData {
@@ -117,6 +118,14 @@ export interface FilmKillData {
 export interface FilmGrenadeFlightData {
   player: number;
   grenade?: string;
+  path: { tick: number; position: FilmPositionData }[];
+  end: number;
+  deleted: boolean;
+}
+
+export interface FilmProjectileFlightData {
+  player?: number;
+  projectile: JsonValue;
   path: { tick: number; position: FilmPositionData }[];
   end: number;
   deleted: boolean;
@@ -181,8 +190,10 @@ export interface FilmData {
   vehicles: JsonValue[];
   rides: JsonValue[];
   worldObjects: JsonValue[];
+  camoPickups?: JsonValue[];
   groundWeapons: JsonValue[];
   grenadeFlights: FilmGrenadeFlightData[];
+  projectileFlights?: FilmProjectileFlightData[];
   zones: JsonValue[];
   hillScore: JsonValue | null;
   events: JsonValue[];

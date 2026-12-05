@@ -50,6 +50,7 @@ export interface BipedComponents {
   health?: number;
   shield?: number;
   shieldQ?: number;
+  camouflaged?: boolean;
 }
 
 export interface I0Layout {
@@ -67,6 +68,7 @@ export interface PositionSample extends BipedComponents {
 export interface SlotTrack {
   slot: number;
   samples: PositionSample[];
+  camoTimeline?: { timeMs: number; active: boolean }[];
 }
 
 export interface FilmPositions {
