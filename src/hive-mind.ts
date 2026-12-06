@@ -61,15 +61,28 @@ function checkConnection() {
   }
 }
 
-if (typeof addEventListener === 'function') {
-  addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      checkConnection();
-    }
-  });
+const browserAddEventListener: unknown = Reflect.get(
+  globalThis,
+  'addEventListener',
+);
+const browserDocument: unknown = Reflect.get(globalThis, 'document');
+if (
+  typeof browserAddEventListener === 'function' &&
+  typeof browserDocument === 'object' &&
+  browserDocument !== null &&
+  'visibilityState' in browserDocument
+) {
+  Reflect.apply(browserAddEventListener, globalThis, [
+    'visibilitychange',
+    () => {
+      if (browserDocument.visibilityState === 'visible') {
+        checkConnection();
+      }
+    },
+  ]);
 }
 
-interface PrettyAction<T> {
+interface PrettyAction<T extends DataPayload> {
   send: ActionSender<T>;
   onReceive: ActionReceiver<T>;
   onProgress: ActionProgress;
