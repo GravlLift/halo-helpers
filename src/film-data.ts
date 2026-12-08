@@ -199,6 +199,7 @@ export interface FilmData {
   events: JsonValue[];
   kills: { tick: number; kill: FilmKillData }[];
   highlights: JsonValue[];
+  medalNames?: Record<number, string>;
   medals: { tick: number | null; award: JsonValue }[];
   scoreboard: FilmScoreboardData;
   states: FilmPlayerStateData[];
