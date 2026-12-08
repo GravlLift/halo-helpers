@@ -5,17 +5,10 @@ import type {
 import { handleWhen, retry } from 'cockatiel';
 import { BehaviorSubject, Subject, bufferTime, filter, map } from 'rxjs';
 import {
-  ActionProgress,
-  ActionReceiver,
-  ActionSender,
-  BaseRoomConfig,
-  DataPayload,
-  RelayConfig,
+  MessageAction,
   Room,
   joinRoom,
-  selfId,
-  defaultRelayUrls,
-} from 'trystero/nostr';
+} from 'trystero';
 
 export type HiveMindLeaderboardProvider = Pick<
   ILeaderboardProvider,
@@ -34,8 +27,10 @@ type RoomLeaderboard = {
 };
 let roomLeaderboard: RoomLeaderboard | undefined;
 
-let sendCsrEntriesAction: PrettyAction<LeaderboardEntry[]>;
-let requestEntriesAction: PrettyAction<Record<string, number> | null>;
+let sendCsrEntriesAction: MessageAction<LeaderboardEntry[]>;
+let requestEntriesAction: MessageAction<Record<string, number> | null>;
+let roomClosing: Promise<void> | undefined;
+let lifecycleVersion = 0;
 const reconnectPolicy = retry(
   handleWhen(
     (e) =>
@@ -52,13 +47,16 @@ reconnectPolicy.onFailure(({ handled }) => {
 });
 
 function checkConnection() {
-  if (roomLeaderboard) {
-    if (Object.keys(roomLeaderboard.room.getPeers()).length === 0) {
-      roomLeaderboard.reconnect();
-    } else {
-      requestEntries();
-    }
+  if (roomLeaderboard && Object.keys(roomLeaderboard.room.getPeers()).length) {
+    void requestEntries();
   }
+}
+
+function isDisconnected(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes('DataChannel is closed') ||
+    ('kind' in error && error.kind === 'disconnected')
+  );
 }
 
 const browserAddEventListener: unknown = Reflect.get(
@@ -82,32 +80,14 @@ if (
   ]);
 }
 
-interface PrettyAction<T extends DataPayload> {
-  send: ActionSender<T>;
-  onReceive: ActionReceiver<T>;
-  onProgress: ActionProgress;
-}
-
-function makePrettyAction<TData extends DataPayload>(
-  room: Room,
-  namespace: string,
-): PrettyAction<TData> {
-  const action = room.makeAction<TData>(namespace);
-  return {
-    send: action[0],
-    onReceive: action[1],
-    onProgress: action[2],
-  };
-}
-
 const _peerStatus$ = new BehaviorSubject<Record<string, number | null>>({});
 export const peerStatus$ = _peerStatus$.asObservable();
-export { selfId };
+const _selfId$ = new BehaviorSubject<string | undefined>(undefined);
+export const selfId$ = _selfId$.asObservable();
 
 const requestEntriesCalls = new Set<string>();
-const peerJoined$ = new Subject<string>();
 
-export function ensureJoin(
+export async function ensureJoin(
   leaderboard: HiveMindLeaderboardProvider,
   rtcPolyfill?: unknown,
 ) {
@@ -116,62 +96,67 @@ export function ensureJoin(
     return;
   }
 
+  const version = ++lifecycleVersion;
+  if (roomClosing) {
+    await roomClosing;
+  }
+  if (version !== lifecycleVersion || roomLeaderboard) {
+    return;
+  }
+
   try {
     roomLeaderboard = {
       room: joinRoom(
         {
           appId: 'halo-query',
-          rtcPolyfill,
-          relayUrls: defaultRelayUrls.filter(
-            (url) =>
-              ![
-                'relay.oldenburg.cool',
-                'relay.nostromo.social',
-                'relay.nostraddress.com',
-              ].some((badUrl) => url.includes(badUrl)),
-          ),
-        } as BaseRoomConfig & RelayConfig,
+          rtcPolyfill: rtcPolyfill as typeof RTCPeerConnection | undefined,
+        },
         'leaderboard-3',
       ),
       leaderboardProvider: leaderboard,
 
       reconnect() {
         if (roomLeaderboard) {
-          roomLeaderboard.room.leave();
-          roomLeaderboard = undefined;
-          ensureJoin(leaderboard, rtcPolyfill);
+          const currentVersion = lifecycleVersion;
+          void closeRoom().then(() => {
+            if (currentVersion === lifecycleVersion) {
+              void ensureJoin(leaderboard, rtcPolyfill);
+            }
+          });
         } else {
           console.error('No room to reconnect to');
         }
       },
     };
-    sendCsrEntriesAction = makePrettyAction<LeaderboardEntry[]>(
-      roomLeaderboard.room,
-      'sendCsrs',
-    );
-    requestEntriesAction = makePrettyAction<Record<string, number> | null>(
-      roomLeaderboard.room,
-      'request',
-    );
+    const room = roomLeaderboard.room;
+    sendCsrEntriesAction = room.makeAction<LeaderboardEntry[]>('sendCsrs');
+    requestEntriesAction = room.makeAction<Record<string, number> | null>('request');
 
-    roomLeaderboard.room.onPeerJoin(async (peerId) => {
+    room.onError((error) => console.error('Hive Mind room error:', error));
+    void room.getSelf().then(({ peerId }) => {
+      if (roomLeaderboard?.room === room) {
+        _selfId$.next(peerId);
+      }
+    }).catch((error) => console.error('Hive Mind identity error:', error));
+
+    room.onPeerJoin(({ peerId }) => {
       _peerStatus$.next({ ..._peerStatus$.value, [peerId]: null });
-      peerJoined$.next(peerId);
+      void requestEntries();
     });
-    roomLeaderboard.room.onPeerLeave((peerId) => {
+    room.onPeerLeave(({ peerId }) => {
       const { [peerId]: _, ...rest } = _peerStatus$.value;
       _peerStatus$.next(rest);
     });
 
-    sendCsrEntriesAction.onProgress((percent, peerId) => {
+    sendCsrEntriesAction.onReceiveProgress((percent, { peerId }) => {
       _peerStatus$.next({ ..._peerStatus$.value, [peerId]: percent });
     });
-    sendCsrEntriesAction.onReceive(async (data, peerId) => {
+    sendCsrEntriesAction.onMessage(async (data, { peerId }) => {
       _peerStatus$.next({ ..._peerStatus$.value, [peerId]: null });
       await leaderboard.addLeaderboardEntries(data);
     });
 
-    requestEntriesAction.onReceive(async (peerKnowledgeMap, peerId) => {
+    requestEntriesAction.onMessage(async (peerKnowledgeMap, { peerId }) => {
       if (requestEntriesCalls.has(peerId)) {
         return;
       }
@@ -188,13 +173,10 @@ export function ensureJoin(
                   // Peer has more recent data than us, request their entries
                   await requestEntriesAction.send(
                     Object.fromEntries(knowledgeMap),
-                    peerId,
+                    { target: peerId },
                   );
                 } catch (e) {
-                  if (
-                    e instanceof Error &&
-                    e.message.includes('DataChannel is closed')
-                  ) {
+                  if (isDisconnected(e)) {
                     console.log(
                       `Could not send request to ${peerId} because their DataChannel is closed.`,
                     );
@@ -242,11 +224,23 @@ export function ensureJoin(
   }
 }
 
-export function leave() {
-  if (roomLeaderboard) {
-    roomLeaderboard.room.leave();
-    roomLeaderboard = undefined;
+function closeRoom(): Promise<void> {
+  if (!roomLeaderboard) {
+    return roomClosing ?? Promise.resolve();
   }
+  const room = roomLeaderboard.room;
+  roomLeaderboard = undefined;
+  _selfId$.next(undefined);
+  _peerStatus$.next({});
+  roomClosing = room.leave().finally(() => {
+    roomClosing = undefined;
+  });
+  return roomClosing;
+}
+
+export function leave() {
+  lifecycleVersion++;
+  return closeRoom();
 }
 
 // Don't send duplicate data to the same peer
@@ -257,9 +251,9 @@ const sendQueue = new Map<
 async function _sendEntriesToPeer(entries: LeaderboardEntry[], peerId: string) {
   await reconnectPolicy.execute(async () => {
     try {
-      await sendCsrEntriesAction.send(entries, peerId);
+      await sendCsrEntriesAction.send(entries, { target: peerId });
     } catch (e) {
-      if (e instanceof Error && e.message.includes('DataChannel is closed')) {
+      if (isDisconnected(e)) {
         console.log(
           `Could not send request to ${peerId} because their DataChannel is closed.`,
         );
@@ -357,10 +351,10 @@ export const requestEntries = async () => {
       try {
         await requestEntriesAction.send(
           Object.fromEntries(knowledgeMap.entries()),
-          peerId,
+          { target: peerId },
         );
       } catch (e) {
-        if (e instanceof Error && e.message.includes('DataChannel is closed')) {
+        if (isDisconnected(e)) {
           console.log(
             `Could not send request to ${peerId} because their DataChannel is closed.`,
           );
