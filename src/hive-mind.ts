@@ -4,11 +4,7 @@ import type {
 } from '@gravllift/halo-helpers';
 import { handleWhen, retry } from 'cockatiel';
 import { BehaviorSubject, Subject, bufferTime, filter, map } from 'rxjs';
-import {
-  MessageAction,
-  Room,
-  joinRoom,
-} from 'trystero';
+import { MessageAction, Room, joinRoom } from 'trystero';
 
 export type HiveMindLeaderboardProvider = Pick<
   ILeaderboardProvider,
@@ -53,9 +49,10 @@ function checkConnection() {
 }
 
 function isDisconnected(error: unknown): boolean {
-  return error instanceof Error && (
-    error.message.includes('DataChannel is closed') ||
-    ('kind' in error && error.kind === 'disconnected')
+  return (
+    error instanceof Error &&
+    (error.message.includes('DataChannel is closed') ||
+      ('kind' in error && error.kind === 'disconnected'))
   );
 }
 
@@ -130,14 +127,19 @@ export async function ensureJoin(
     };
     const room = roomLeaderboard.room;
     sendCsrEntriesAction = room.makeAction<LeaderboardEntry[]>('sendCsrs');
-    requestEntriesAction = room.makeAction<Record<string, number> | null>('request');
+    requestEntriesAction = room.makeAction<Record<string, number> | null>(
+      'request',
+    );
 
     room.onError((error) => console.error('Hive Mind room error:', error));
-    void room.getSelf().then(({ peerId }) => {
-      if (roomLeaderboard?.room === room) {
-        _selfId$.next(peerId);
-      }
-    }).catch((error) => console.error('Hive Mind identity error:', error));
+    void room
+      .getSelf()
+      .then(({ peerId }) => {
+        if (roomLeaderboard?.room === room) {
+          _selfId$.next(peerId);
+        }
+      })
+      .catch((error) => console.error('Hive Mind identity error:', error));
 
     room.onPeerJoin(({ peerId }) => {
       _peerStatus$.next({ ..._peerStatus$.value, [peerId]: null });
