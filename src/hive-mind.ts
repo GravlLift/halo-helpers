@@ -106,7 +106,9 @@ export async function ensureJoin(
       room: joinRoom(
         {
           appId: 'halo-query',
-          rtcPolyfill: rtcPolyfill as typeof RTCPeerConnection | undefined,
+          rtcPolyfill: rtcPolyfill as Parameters<
+            typeof joinRoom
+          >[0]['rtcPolyfill'],
         },
         'leaderboard-3',
       ),
