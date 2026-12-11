@@ -191,6 +191,7 @@ export interface FilmData {
   rides: JsonValue[];
   worldObjects: JsonValue[];
   camoPickups?: JsonValue[];
+  weaponPickups?: JsonValue[];
   groundWeapons: JsonValue[];
   grenadeFlights: FilmGrenadeFlightData[];
   projectileFlights?: FilmProjectileFlightData[];
